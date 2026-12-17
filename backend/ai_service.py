@@ -21,11 +21,22 @@ if gemini_key:
     genai.configure(api_key=gemini_key)
     use_gemini = True
     api_key = gemini_key
-elif openai_key:
+    GEMINI_MODELS = [
+        "gemini-flash-lite-latest",
+        "gemini-3.5-flash",
+        "gemini-3.5-flash-lite",
+        "gemini-3.6-flash",
+        "gemini-flash-latest"
+    ]
+else:
+    GEMINI_MODELS = []
+
+if openai_key:
     client = OpenAI(api_key=openai_key)
     use_openai = True
     model_name = "gpt-4o-mini"
-    api_key = openai_key
+    if not api_key:
+        api_key = openai_key
 # ─────────────────────────────────────────────────────────
 # QUESTION BANKS — role / category / tier
 # ─────────────────────────────────────────────────────────
@@ -176,24 +187,25 @@ def generate_interview_question(
 ) -> str:
     # Try native generation with Gemini first
     if use_gemini:
-        try:
-            asked = asked_questions or []
-            prompt = (
-                f"You are an expert interviewer conducting a mock interview for the role of '{role}'.\n"
-                f"Generate a single, realistic interview question.\n"
-                f"Category: {category} (e.g. Technical, HR, or Behavioral)\n"
-                f"Difficulty level: {difficulty}\n"
-                f"Question Number: {question_number} of 10\n"
-                f"Previously asked questions (do NOT repeat or ask anything similar to these): {json.dumps(asked)}\n\n"
-                f"Respond with ONLY the text of the question. Do not include any greeting, explanation, formatting, markdown, or numbering."
-            )
-            model = genai.GenerativeModel("gemini-flash-latest")
-            response = model.generate_content(prompt)
-            question = response.text.strip()
-            if question:
-                return question
-        except Exception as e:
-            print(f"Gemini native generate_interview_question error: {e}. Trying OpenAI fallback.")
+        asked = asked_questions or []
+        prompt = (
+            f"You are an expert interviewer conducting a mock interview for the role of '{role}'.\n"
+            f"Generate a single, realistic interview question.\n"
+            f"Category: {category} (e.g. Technical, HR, or Behavioral)\n"
+            f"Difficulty level: {difficulty}\n"
+            f"Question Number: {question_number} of 10\n"
+            f"Previously asked questions (do NOT repeat or ask anything similar to these): {json.dumps(asked)}\n\n"
+            f"Respond with ONLY the text of the question. Do not include any greeting, explanation, formatting, markdown, or numbering."
+        )
+        for m_name in GEMINI_MODELS:
+            try:
+                model = genai.GenerativeModel(m_name)
+                response = model.generate_content(prompt)
+                question = response.text.strip()
+                if question:
+                    return question
+            except Exception as e:
+                print(f"Gemini model '{m_name}' generate error: {e}. Trying next model...")
 
     # Try OpenAI second
     if use_openai:
@@ -268,60 +280,64 @@ def generate_interview_question(
 def evaluate_answer(question: str, answer: str) -> dict:
     # Try native evaluation with Gemini first
     if use_gemini:
-        try:
-            prompt = (
-                f"You are an expert interviewer evaluating a candidate's response to an interview question.\n\n"
-                f"Question: {question}\n"
-                f"Candidate's Answer: {answer}\n\n"
-                f"Evaluate the response on the following criteria out of 10:\n"
-                f"- score (overall score out of 10)\n"
-                f"- relevance (out of 10)\n"
-                f"- technical_accuracy (out of 10)\n"
-                f"- communication_clarity (out of 10)\n"
-                f"- confidence (out of 10)\n\n"
-                f"Also provide:\n"
-                f"- strengths (what they did well, format as a concise string)\n"
-                f"- weaknesses (what they missed or can improve, format as a concise string)\n"
-                f"- suggested_improvement (practical steps to make the answer better)\n"
-                f"- ideal_sample_answer (an exemplary sample answer to the question)\n\n"
-                f"You must respond with ONLY a valid JSON object matching the keys exactly."
-            )
-            model = genai.GenerativeModel(
-                "gemini-flash-latest",
-                generation_config={"response_mime_type": "application/json"}
-            )
-            response = model.generate_content(prompt)
-            content = response.text.strip()
-            eval_data = json.loads(content)
-            
-            # Standardize keys to match database model/schemas
-            standard_keys = {
-                "score": 5,
-                "relevance": 5,
-                "technical_accuracy": 5,
-                "communication_clarity": 5,
-                "confidence": 5,
-                "strengths": "",
-                "weaknesses": "",
-                "suggested_improvement": "",
-                "ideal_sample_answer": ""
-            }
-            
-            # Fill in any missing fields with safe default types
-            validated_data = {}
-            for key, default in standard_keys.items():
-                val = eval_data.get(key, default)
-                if isinstance(default, int):
-                    try:
-                        validated_data[key] = int(val)
-                    except (ValueError, TypeError):
-                        validated_data[key] = default
-                else:
-                    validated_data[key] = str(val)
-                    
-            return validated_data
-        except Exception as e:
-            print(f"Gemini native evaluate_answer error: {e}. Trying OpenAI fallback.")
+        prompt = (
+            f"You are an expert interviewer evaluating a candidate's response to an interview question.\n\n"
+            f"Question: {question}\n"
+            f"Candidate's Answer: {answer}\n\n"
+            f"Evaluate the response on the following criteria out of 10:\n"
+            f"- score (overall score out of 10)\n"
+            f"- relevance (out of 10)\n"
+            f"- technical_accuracy (out of 10)\n"
+            f"- communication_clarity (out of 10)\n"
+            f"- confidence (out of 10)\n\n"
+            f"Also provide thorough, constructive feedback with multiple points:\n"
+            f"- strengths: Provide 2 to 3 distinct, specific strengths showing what the candidate answered well. Format as bullet points separated by newlines (e.g. '• Point 1\\n• Point 2\\n• Point 3').\n"
+            f"- weaknesses: Provide 2 to 3 distinct, specific weaknesses, gaps, or missed concepts. Format as bullet points separated by newlines (e.g. '• Point 1\\n• Point 2\\n• Point 3').\n"
+            f"- suggested_improvement: Provide 2 to 3 practical, concrete steps on how to elevate and improve this answer.\n"
+            f"- ideal_sample_answer: An exemplary, comprehensive sample answer demonstrating how a top candidate would answer this question.\n\n"
+            f"You must respond with ONLY a valid JSON object matching the keys exactly."
+        )
+        for m_name in GEMINI_MODELS:
+            try:
+                model = genai.GenerativeModel(
+                    m_name,
+                    generation_config={"response_mime_type": "application/json"}
+                )
+                response = model.generate_content(prompt)
+                content = response.text.strip()
+                eval_data = json.loads(content)
+                
+                # Standardize keys to match database model/schemas
+                standard_keys = {
+                    "score": 5,
+                    "relevance": 5,
+                    "technical_accuracy": 5,
+                    "communication_clarity": 5,
+                    "confidence": 5,
+                    "strengths": "",
+                    "weaknesses": "",
+                    "suggested_improvement": "",
+                    "ideal_sample_answer": ""
+                }
+                
+                # Fill in any missing fields with safe default types
+                validated_data = {}
+                for key, default in standard_keys.items():
+                    val = eval_data.get(key, default)
+                    if isinstance(default, int):
+                        try:
+                            validated_data[key] = max(0, min(10, int(val)))
+                        except (ValueError, TypeError):
+                            validated_data[key] = default
+                    else:
+                        if isinstance(val, list):
+                            validated_data[key] = "\n".join(f"• {str(item).lstrip('•*- ')}" for item in val)
+                        else:
+                            validated_data[key] = str(val)
+                        
+                return validated_data
+            except Exception as e:
+                print(f"Gemini model '{m_name}' evaluate error: {e}. Trying next model...")
 
     # Try OpenAI second
     if use_openai:
@@ -336,11 +352,11 @@ def evaluate_answer(question: str, answer: str) -> dict:
                 f"- technical_accuracy (out of 10)\n"
                 f"- communication_clarity (out of 10)\n"
                 f"- confidence (out of 10)\n\n"
-                f"Also provide:\n"
-                f"- strengths (what they did well, format as a concise string)\n"
-                f"- weaknesses (what they missed or can improve, format as a concise string)\n"
-                f"- suggested_improvement (practical steps to make the answer better)\n"
-                f"- ideal_sample_answer (an exemplary sample answer to the question)\n\n"
+                f"Also provide thorough, constructive feedback with multiple points:\n"
+                f"- strengths: Provide 2 to 3 distinct, specific strengths showing what the candidate answered well. Format as bullet points separated by newlines (e.g. '• Point 1\\n• Point 2\\n• Point 3').\n"
+                f"- weaknesses: Provide 2 to 3 distinct, specific weaknesses, gaps, or missed concepts. Format as bullet points separated by newlines (e.g. '• Point 1\\n• Point 2\\n• Point 3').\n"
+                f"- suggested_improvement: Provide 2 to 3 practical, concrete steps on how to elevate and improve this answer.\n"
+                f"- ideal_sample_answer: An exemplary, comprehensive sample answer demonstrating how a top candidate would answer this question.\n\n"
                 f"You must respond with ONLY a valid JSON object matching the keys exactly. "
                 f"Do not wrap in ```json or add any explanations outside the JSON."
             )
@@ -386,11 +402,14 @@ def evaluate_answer(question: str, answer: str) -> dict:
                 val = eval_data.get(key, default)
                 if isinstance(default, int):
                     try:
-                        validated_data[key] = int(val)
+                        validated_data[key] = max(0, min(10, int(val)))
                     except (ValueError, TypeError):
                         validated_data[key] = default
                 else:
-                    validated_data[key] = str(val)
+                    if isinstance(val, list):
+                        validated_data[key] = "\n".join(f"• {str(item).lstrip('•*- ')}" for item in val)
+                    else:
+                        validated_data[key] = str(val)
                     
             return validated_data
         except Exception as e:
@@ -441,9 +460,9 @@ def evaluate_answer(question: str, answer: str) -> dict:
     if tech_hits >= 3:   strength_opts.append("Showed solid technical expertise using relevant concepts and terminology.")
     if confidence >= 8:  strength_opts.append("Communicated ideas confidently and professionally.")
     if communication >= 8: strength_opts.append("Explained concepts clearly with excellent communication clarity.")
-    if not strength_opts:
+    if len(strength_opts) < 2:
         strength_opts.append("Attempted to answer directly and stayed relevant to the question.")
-    strength = " | ".join(strength_opts[:2])
+    strength = "\n".join(f"• {opt}" for opt in strength_opts[:3])
 
     # ── Weaknesses ──
     weakness_opts = []
@@ -455,9 +474,9 @@ def evaluate_answer(question: str, answer: str) -> dict:
     if uncertain:        weakness_opts.append("Avoid uncertain language and answer with more confidence.")
     if confidence < 5:   weakness_opts.append("Improve confidence while communicating technical ideas.")
     if communication < 5: weakness_opts.append("Focus on clearer communication and concise explanations.")
-    if not weakness_opts:
+    if len(weakness_opts) < 2:
         weakness_opts.append("Explore advanced trade-offs and edge cases for stronger answers.")
-    weakness = " | ".join(weakness_opts[:2])
+    weakness = "\n".join(f"• {opt}" for opt in weakness_opts[:3])
 
     # ── Improvement tip ──
     tips = [

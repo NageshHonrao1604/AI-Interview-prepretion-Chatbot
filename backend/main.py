@@ -14,12 +14,6 @@ models.Base.metadata.create_all(bind=engine)
 
 app = FastAPI(title="PrepWise AI API")
 
-
-
-import models
-
-models.Base.metadata.create_all(bind=engine)
-
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -143,6 +137,30 @@ def submit_interview_chat(request: schemas.InterviewTurnSubmit, db: Session = De
     )
 
 
+@app.get("/api/interview/next-question/{session_id}")
+def get_next_question(session_id: int, db: Session = Depends(database.get_db), current_user: models.User = Depends(auth.get_current_user)):
+    session = db.query(models.InterviewSession).filter(
+        models.InterviewSession.id == session_id,
+        models.InterviewSession.user_id == current_user.id
+    ).first()
+    if not session:
+        raise HTTPException(status_code=404, detail="Session not found")
+    if session.is_completed:
+        return {"question": None, "is_completed": True}
+
+    existing_turns = db.query(models.InterviewTurn).filter(models.InterviewTurn.session_id == session.id).all()
+    if len(existing_turns) >= 10:
+        return {"question": None, "is_completed": True}
+
+    asked_questions = [t.question for t in existing_turns]
+    next_q = ai_service.generate_interview_question(
+        session.job_role, session.category, session.difficulty,
+        question_number=len(existing_turns) + 1,
+        asked_questions=asked_questions
+    )
+    return {"question": next_q, "is_completed": False}
+
+
 @app.get("/api/interview/report/{session_id}", response_model=schemas.InterviewReportResponse)
 def get_interview_report(session_id: int, db: Session = Depends(database.get_db), current_user: models.User = Depends(auth.get_current_user)):
     session = db.query(models.InterviewSession).filter(models.InterviewSession.id == session_id, models.InterviewSession.user_id == current_user.id).first()
@@ -230,4 +248,4 @@ def get_user_analytics(db: Session = Depends(database.get_db), current_user: mod
     }
 
 if __name__ == "__main__":
-    uvicorn.run("backend.main:app", host="0.0.0.0", port=8000, reload=True)
+    uvicorn.run("main:app", host="0.0.0.0", port=8000, reload=True)
